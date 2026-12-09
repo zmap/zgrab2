@@ -136,6 +136,22 @@ def test_basic_https():
     )
 
 
+def test_https_curve_preferences():
+    print("http/test: Restrict TLS 1.3 key exchange to P-256")
+    actual_content = run_command(
+        f"CONTAINER_NAME={container_name} {zgrab_root}/docker-runner/docker-run.sh "
+        "http --port 443 --use-https --min-version 772 --max-version 772 "
+        "--curve-preferences P256",
+        output_file=os.path.join(output_root, "https-curve-preferences.json"),
+    )
+    scan = json.loads(actual_content)["data"]["http"]
+    assert scan["status"] == "success", f"HTTPS scan failed: {scan}"
+    tls = scan["result"]["response"]["request"]["tls_log"]
+    assert tls["handshake_completed_successfully"], "TLS handshake did not complete"
+    group = tls["handshake_log"]["server_hello"]["key_share"]
+    assert group["value"] == 23, f"Expected P-256 (23), got {group}"
+
+
 # Ensures that the returned HTTP body matches the expected contents
 def test_http_body_contents():
     with open(
