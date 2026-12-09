@@ -110,6 +110,24 @@ This will display the module-specific options, as well as the application-wide o
 
 Module specific options must be included after the module. Application specific options can be specified at any time.
 
+### TLS group selection
+
+TLS-enabled modules accept `--curve-preferences` as a comma-separated list of
+groups in preference order:
+
+```shell
+echo 'example.com' | ./zgrab2 tls --curve-preferences X25519,secp256r1
+```
+
+Supported names are `X25519`, `secp256r1` (`P256` / `P-256`), `secp384r1`
+(`P384` / `P-384`), `secp521r1` (`P521` / `P-521`), and `X25519MLKEM768`.
+Names are case-insensitive; decimal and `0x`-prefixed group IDs are also accepted.
+Whitespace around entries is ignored. Unknown groups, empty entries, duplicates,
+and combinations with `--enable-mlkem`, `--no-ecdhe`, or `--client-hello` are
+rejected. Omitting the option preserves the existing group defaults.
+Invalid group lists and conflicting options cause a nonzero exit during scanner
+registration, before reading targets or opening network connections.
+
 ## Input Format
 
 Targets are specified with input files or from `stdin`, in CSV format.  Each input line has up to four fields:
