@@ -416,7 +416,7 @@ func (scanner *Scanner) augmentWithCUPSData(scan *scan, target *zgrab2.ScanTarge
 	}
 	// Store data into BodyText and BodySHA256 of cupsResp
 	if err := storeBody(cupsResp, scanner); err != nil {
-		return zgrab2.NewScanError(zgrab2.SCAN_UNKNOWN_ERROR, fmt.Errorf("could not store body: %w", err))
+		return zgrab2.DetectScanError(fmt.Errorf("could not store body: %w", err))
 	}
 	if versionNotSupported(scan.results.CUPSResponse.BodyText) {
 		return zgrab2.NewScanError(zgrab2.SCAN_APPLICATION_ERROR, ErrVersionNotSupported)
@@ -507,7 +507,7 @@ func (scanner *Scanner) Grab(scan *scan, target *zgrab2.ScanTarget, version *ver
 		return zgrab2.NewScanError(scanErr.Status, fmt.Errorf("could not send request: %w", scanErr))
 	}
 	if err := storeBody(resp, scanner); err != nil {
-		return zgrab2.NewScanError(zgrab2.SCAN_UNKNOWN_ERROR, fmt.Errorf("could not store body: %w", err))
+		return zgrab2.DetectScanError(fmt.Errorf("could not store body: %w", err))
 	}
 	if versionNotSupported(scan.results.Response.BodyText) {
 		return zgrab2.NewScanError(zgrab2.SCAN_APPLICATION_ERROR, ErrVersionNotSupported)
@@ -601,7 +601,7 @@ func (scan *scan) getCheckRedirect(scanner *Scanner) func(*http.Request, *http.R
 		}
 		scan.results.RedirectResponseChain = append(scan.results.RedirectResponseChain, res)
 		if err := storeBody(res, scanner); err != nil {
-			return zgrab2.NewScanError(zgrab2.SCAN_UNKNOWN_ERROR, fmt.Errorf("could not store body: %w", err))
+			return zgrab2.DetectScanError(fmt.Errorf("could not store body: %w", err))
 		}
 
 		return nil

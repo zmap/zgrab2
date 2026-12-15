@@ -101,7 +101,14 @@ func TryGetScanStatus(err error) ScanStatus {
 		}
 	// TODO: More error types
 	default:
+		// Errors that report themselves as timeouts (e.g. context.DeadlineExceeded, or the
+		// http.Client timeout error returned when a body read exceeds Client.Timeout).
+		var timeoutErr interface{ Timeout() bool }
+		if errors.As(err, &timeoutErr) && timeoutErr.Timeout() {
+			return SCAN_IO_TIMEOUT
+		}
 		log.Debugf("Failed to detect error from %v at %s", err, string(debug.Stack()))
+
 		return SCAN_UNKNOWN_ERROR
 	}
 }
