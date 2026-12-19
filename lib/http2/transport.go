@@ -110,6 +110,12 @@ type Transport struct {
 	// plain-text "http" scheme. Note that this does not enable h2c support.
 	AllowHTTP bool
 
+	// RawHeaderBuffer, if true, fills http.Response.HeadersRaw with the
+	// response's header block (see rawHeaderBlock). When the Transport was
+	// built by ConfigureTransport, the http.Transport's RawHeaderBuffer
+	// setting is used as well.
+	RawHeaderBuffer bool
+
 	// MaxHeaderListSize is the http2 SETTINGS_MAX_HEADER_LIST_SIZE to
 	// send in the initial settings frame. It is how many bytes
 	// of response headers are allowed. Unlike the http2 spec, zero here
@@ -2406,6 +2412,25 @@ func (rl *clientConnReadLoop) processHeaders(f *MetaHeadersFrame) error {
 //
 // As a special case, handleResponse may return (nil, nil) to skip the
 // frame (currently only used for 1xx responses).
+// rawHeaderBlock renders a decoded HTTP/2 header block for
+// http.Response.HeadersRaw. HPACK leaves no plain-text bytes on the wire, so
+// each field, pseudo-headers included, is written as "name: value\r\n" in the
+// order it was received, followed by an empty line, like an HTTP/1 header block.
+func rawHeaderBlock(fields []hpack.HeaderField) []byte {
+	n := 2
+	for _, hf := range fields {
+		n += len(hf.Name) + len(hf.Value) + 4
+	}
+	b := make([]byte, 0, n)
+	for _, hf := range fields {
+		b = append(b, hf.Name...)
+		b = append(b, ": "...)
+		b = append(b, hf.Value...)
+		b = append(b, "\r\n"...)
+	}
+	return append(b, "\r\n"...)
+}
+
 func (rl *clientConnReadLoop) handleResponse(cs *clientStream, f *MetaHeadersFrame) (*http.Response, error) {
 	if f.Truncated {
 		return nil, errResponseHeaderListSize
@@ -2455,6 +2480,9 @@ func (rl *clientConnReadLoop) handleResponse(cs *clientStream, f *MetaHeadersFra
 				header[key] = append(vv, hf.Value)
 			}
 		}
+	}
+	if t := cs.cc.t; t.RawHeaderBuffer || (t.t1 != nil && t.t1.RawHeaderBuffer) {
+		res.HeadersRaw = rawHeaderBlock(f.Fields)
 	}
 
 	if statusCode >= 100 && statusCode <= 199 {
