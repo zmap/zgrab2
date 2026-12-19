@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,7 +69,7 @@ type TLSFlags struct {
 	CipherSuite      string `long:"cipher-suite" description:"A comma-delimited list of hex cipher suites to advertise."`
 	MinVersion       int    `long:"min-version" description:"The minimum SSL/TLS version that is acceptable. 0 means that TLS1.0 is the minimum."`
 	MaxVersion       int    `long:"max-version" description:"The maximum SSL/TLS version that is acceptable. 0 means use the highest supported value."`
-	CurvePreferences string `long:"curve-preferences" description:"A list of elliptic curves used in an ECDHE handshake, in order of preference."`
+	CurvePreferences string `long:"curve-preferences" description:"Comma-separated TLS groups in preference order: X25519, secp256r1 (P256), secp384r1 (P384), secp521r1 (P521), X25519MLKEM768, or their decimal/0x-prefixed IDs. Cannot be combined with --enable-mlkem, --no-ecdhe, or --client-hello."`
 	EnableMLKEM      bool   `long:"enable-mlkem" description:"Advertise TLS 1.3 hybrid PQ group X25519MLKEM768 (ML-KEM + X25519) as first preference"`
 	NoECDHE          bool   `long:"no-ecdhe" description:"Do not allow ECDHE handshakes"`
 	// TODO: format?
@@ -144,6 +146,59 @@ func getCSV(arg string) []string {
 		ret[0][i] = strings.Trim(v, " \t")
 	}
 	return ret[0]
+}
+
+func parseCurvePreferences(arg string) ([]tls.CurveID, error) {
+	groups := strings.Split(arg, ",")
+	curves := make([]tls.CurveID, 0, len(groups))
+	for _, group := range groups {
+		group = strings.TrimSpace(group)
+		var curve tls.CurveID
+		switch strings.ToLower(group) {
+		case "p256", "p-256", "secp256r1":
+			curve = tls.CurveP256
+		case "p384", "p-384", "secp384r1":
+			curve = tls.CurveP384
+		case "p521", "p-521", "secp521r1":
+			curve = tls.CurveP521
+		case "x25519":
+			curve = tls.X25519
+		case "x25519mlkem768":
+			curve = tls.X25519MLKEM768
+		default:
+			value := strings.ToLower(group)
+			base := 10
+			if strings.HasPrefix(value, "0x") {
+				base = 16
+				value = strings.TrimPrefix(value, "0x")
+			}
+			id, err := strconv.ParseUint(value, base, 16)
+			if err != nil {
+				return nil, fmt.Errorf("--curve-preferences: invalid group %q", group)
+			}
+			curve = tls.CurveID(id)
+			switch curve {
+			case tls.CurveP256, tls.CurveP384, tls.CurveP521, tls.X25519, tls.X25519MLKEM768:
+			default:
+				return nil, fmt.Errorf("--curve-preferences: unsupported group ID %q", group)
+			}
+		}
+		if slices.Contains(curves, curve) {
+			return nil, fmt.Errorf("--curve-preferences: duplicate group %q", group)
+		}
+		curves = append(curves, curve)
+	}
+	return curves, nil
+}
+
+func (t *TLSFlags) getCurvePreferences() ([]tls.CurveID, error) {
+	if t.Config != nil || t.CurvePreferences == "" {
+		return nil, nil
+	}
+	if t.EnableMLKEM || t.NoECDHE || t.ClientHello != "" {
+		return nil, errors.New("--curve-preferences cannot be combined with --enable-mlkem, --no-ecdhe, or --client-hello")
+	}
+	return parseCurvePreferences(t.CurvePreferences)
 }
 
 func (t *TLSFlags) GetTLSConfig() (*tls.Config, error) {
@@ -262,8 +317,11 @@ func (t *TLSFlags) GetTLSConfigForTarget(target *ScanTarget) (*tls.Config, error
 	}
 
 	if t.CurvePreferences != "" {
-		// TODO FIXME: Implement (how to map curveName to CurveID? Or are there standard 'suites' like we use for cipher suites?)
-		log.Fatalf("--curve-preferences not implemented")
+		ret.CurvePreferences, err = t.getCurvePreferences()
+		if err != nil {
+			return nil, err
+		}
+		ret.ExplicitCurvePreferences = true
 	}
 
 	if t.NoECDHE {

@@ -133,7 +133,12 @@ func GetDefaultTLSDialer(flags *BaseFlags, tlsFlags *TLSFlags) func(ctx context.
 		if err != nil {
 			return nil, fmt.Errorf("could not initiate a L4 connection with L4 dialer: %w", err)
 		}
-		return GetDefaultTLSWrapper(flags, tlsFlags)(ctx, t, l4Conn)
+		tlsConn, err := GetDefaultTLSWrapper(flags, tlsFlags)(ctx, t, l4Conn)
+		if tlsConn == nil {
+			CloseConnAndHandleError(l4Conn)
+			return nil, err
+		}
+		return tlsConn, err
 	}
 }
 

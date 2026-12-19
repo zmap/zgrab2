@@ -11,6 +11,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,6 +139,57 @@ func TestTCPDialer_NoTCPHandshake_TimesOut(t *testing.T) {
 	// more than 3× slower (to tolerate slow CI machines).
 	assertTimedOutNear(t, elapsed, 0, connectTimeout*3)
 	t.Logf("scenario 1 elapsed=%v err=%v", elapsed, err)
+}
+
+func TestTLSDialer_InvalidTLSConfig_ReturnsNilAndClosesConnection(t *testing.T) {
+	tests := []struct {
+		name  string
+		flags zgrab2.TLSFlags
+	}{
+		{"conflicting groups", zgrab2.TLSFlags{EnableMLKEM: true, CurvePreferences: "X25519"}},
+		{"invalid group", zgrab2.TLSFlags{CurvePreferences: "invalid"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+
+			accepted := make(chan net.Conn, 1)
+			go func() {
+				conn, acceptErr := ln.Accept()
+				if acceptErr == nil {
+					accepted <- conn
+				}
+			}()
+
+			ctx, cancel := context.WithTimeout(context.Background(), targetTimeout)
+			defer cancel()
+			target := &zgrab2.ScanTarget{IP: net.ParseIP("127.0.0.1")}
+			conn, err := zgrab2.GetDefaultTLSDialer(baseFlags(), &tt.flags)(ctx, target, ln.Addr().String())
+			var serverConn net.Conn
+			select {
+			case serverConn = <-accepted:
+			case <-ctx.Done():
+				t.Fatal("server did not accept the connection")
+			}
+			defer serverConn.Close()
+			if conn != nil {
+				t.Fatal("expected a nil connection for an invalid TLS configuration")
+			}
+			if err == nil || !strings.Contains(err.Error(), "--curve-preferences") {
+				t.Fatalf("expected curve-preferences configuration error, got %v", err)
+			}
+			if err := serverConn.SetReadDeadline(time.Now().Add(targetTimeout)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := serverConn.Read(make([]byte, 1)); err != io.EOF {
+				t.Fatalf("expected client to close the TCP connection, got %v", err)
+			}
+		})
+	}
 }
 
 // ── Scenario 2: TCP connects, TLS hangs ──────────────────────────────────────

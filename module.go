@@ -125,6 +125,11 @@ func (config *DialerGroupConfig) Validate() error {
 	if config.TLSEnabled && config.TLSFlags == nil {
 		return errors.New("TLS flags must be set if TLSEnabled is true")
 	}
+	if config.TLSFlags != nil {
+		if _, err := config.TLSFlags.getCurvePreferences(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

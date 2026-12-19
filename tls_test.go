@@ -399,13 +399,10 @@ func TestClientHello_AdvertisedCipherSuites(t *testing.T) {
 }
 
 func TestClientHello_AdvertisedCurves(t *testing.T) {
-	// Scenario: CurvePreferences restricted to P-256 with ExplicitCurvePreferences set.
-	// Assert only P-256 appears in the ClientHello supported_curves extension.
-	// Note: --curve-preferences is not yet implemented as a flag, so this test sets
-	// the config directly to verify zcrypto's curve handling in isolation.
-	clientCfg := &zcryptotls.Config{
-		CurvePreferences:         []zcryptotls.CurveID{zcryptotls.CurveP256},
-		ExplicitCurvePreferences: true,
+	flags := &TLSFlags{CurvePreferences: "P256"}
+	clientCfg, err := flags.GetTLSConfigForTarget(nil)
+	if err != nil {
+		t.Fatalf("GetTLSConfigForTarget: %v", err)
 	}
 
 	var gotCurves []stdtls.CurveID
@@ -415,13 +412,8 @@ func TestClientHello_AdvertisedCurves(t *testing.T) {
 		t.Fatalf("handshake failed: %v", err)
 	}
 
-	if !slices.Contains(gotCurves, stdtls.CurveP256) {
-		t.Errorf("ClientHello missing expected curve P-256; got %v", gotCurves)
-	}
-	for _, c := range gotCurves {
-		if c == stdtls.CurveP384 || c == stdtls.CurveP521 || c == stdtls.X25519 {
-			t.Errorf("ClientHello advertised unrequested curve %v", c)
-		}
+	if !slices.Equal(gotCurves, []stdtls.CurveID{stdtls.CurveP256}) {
+		t.Errorf("ClientHello curves: got %v, want only P-256", gotCurves)
 	}
 }
 
@@ -584,6 +576,101 @@ func TestNegotiated_CipherSuite_TLS12(t *testing.T) {
 
 // ---- Curve preference tests (tier 1, 2, 3) ----
 
+func TestGetTLSConfig_CurvePreferences(t *testing.T) {
+	tests := []struct {
+		value string
+		want  []zcryptotls.CurveID
+	}{
+		{"", nil},
+		{"X25519", []zcryptotls.CurveID{zcryptotls.X25519}},
+		{"secp256r1,secp384r1,secp521r1", []zcryptotls.CurveID{zcryptotls.CurveP256, zcryptotls.CurveP384, zcryptotls.CurveP521}},
+		{"P521,P384,P256", []zcryptotls.CurveID{zcryptotls.CurveP521, zcryptotls.CurveP384, zcryptotls.CurveP256}},
+		{" p-256, x25519 , P-384,P-521 ", []zcryptotls.CurveID{zcryptotls.CurveP256, zcryptotls.X25519, zcryptotls.CurveP384, zcryptotls.CurveP521}},
+		{"X25519MLKEM768", []zcryptotls.CurveID{zcryptotls.X25519MLKEM768}},
+		{"4588,29,23,24,25", []zcryptotls.CurveID{zcryptotls.X25519MLKEM768, zcryptotls.X25519, zcryptotls.CurveP256, zcryptotls.CurveP384, zcryptotls.CurveP521}},
+		{"0x11ec,0X001D,0x0017", []zcryptotls.CurveID{zcryptotls.X25519MLKEM768, zcryptotls.X25519, zcryptotls.CurveP256}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			flags := &TLSFlags{CurvePreferences: tt.value}
+			cfg, err := flags.GetTLSConfigForTarget(nil)
+			if err != nil {
+				t.Fatalf("GetTLSConfigForTarget: %v", err)
+			}
+			if !slices.Equal(cfg.CurvePreferences, tt.want) {
+				t.Errorf("CurvePreferences: got %v, want %v", cfg.CurvePreferences, tt.want)
+			}
+			if cfg.ExplicitCurvePreferences != (tt.value != "") {
+				t.Errorf("ExplicitCurvePreferences: got %v for %q", cfg.ExplicitCurvePreferences, tt.value)
+			}
+		})
+	}
+}
+
+func TestGetTLSConfig_CurvePreferencesInvalid(t *testing.T) {
+	for _, value := range []string{
+		" ", ",", "X25519,", "X25519,,P256", "unknown", "0", "4587", "65536", "-1", "0xZZ",
+		"X25519,29", "P256,secp256r1",
+	} {
+		t.Run(value, func(t *testing.T) {
+			flags := &TLSFlags{CurvePreferences: value}
+			cfg, err := flags.GetTLSConfigForTarget(nil)
+			if err == nil || !strings.Contains(err.Error(), "--curve-preferences") {
+				t.Fatalf("expected curve-preferences error, got config %v, error %v", cfg, err)
+			}
+		})
+	}
+}
+
+func TestGetTLSConfig_CurvePreferencesConflicts(t *testing.T) {
+	tests := []TLSFlags{
+		{CurvePreferences: "X25519", EnableMLKEM: true},
+		{CurvePreferences: "X25519", NoECDHE: true},
+		{CurvePreferences: "X25519", ClientHello: "AA=="},
+	}
+	for _, flags := range tests {
+		if _, err := flags.GetTLSConfigForTarget(nil); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+			t.Errorf("expected conflicting flag error for %+v, got %v", flags, err)
+		}
+	}
+}
+
+func TestDialerGroupConfig_CurvePreferences(t *testing.T) {
+	tests := []struct {
+		name    string
+		flags   TLSFlags
+		wantErr string
+	}{
+		{"defaults", TLSFlags{}, ""},
+		{"explicit groups", TLSFlags{CurvePreferences: "X25519MLKEM768,X25519"}, ""},
+		{"enable mlkem alone", TLSFlags{EnableMLKEM: true}, ""},
+		{"invalid group", TLSFlags{CurvePreferences: "unknown"}, "invalid group"},
+		{"duplicate group", TLSFlags{CurvePreferences: "X25519,29"}, "duplicate group"},
+		{"mlkem conflict", TLSFlags{CurvePreferences: "X25519", EnableMLKEM: true}, "cannot be combined"},
+		{"ecdhe conflict", TLSFlags{CurvePreferences: "X25519", NoECDHE: true}, "cannot be combined"},
+		{"client hello conflict", TLSFlags{CurvePreferences: "X25519", ClientHello: "AA=="}, "cannot be combined"},
+		{"prebuilt config", TLSFlags{Config: &zcryptotls.Config{}, CurvePreferences: "unknown"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DialerGroupConfig{
+				TransportAgnosticDialerProtocol: TransportTCP,
+				BaseFlags:                       &BaseFlags{},
+				TLSEnabled:                      true,
+				TLSFlags:                        &tt.flags,
+			}
+			err := cfg.Validate()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected validation error: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tt.wantErr, err)
+			}
+		})
+	}
+}
+
 func TestGetTLSConfig_EnableMLKEM(t *testing.T) {
 	// Scenario: --enable-mlkem set. Assert CurvePreferences has X25519MLKEM768 as the
 	// first entry, followed by the standard ECDHE curves, so that PQ hybrid key exchange
@@ -631,15 +718,13 @@ func TestNegotiated_Curve_TLS13(t *testing.T) {
 	// HandshakeLog.ServerHello.KeyShare.KeyExchange == X25519, confirming that
 	// CurvePreferences is honored end-to-end during TLS 1.3 key exchange.
 	flags := &TLSFlags{
-		MinVersion: zcryptotls.VersionTLS13,
+		MinVersion:       zcryptotls.VersionTLS13,
+		CurvePreferences: "X25519",
 	}
 	clientCfg, err := flags.GetTLSConfigForTarget(nil)
 	if err != nil {
 		t.Fatalf("GetTLSConfigForTarget: %v", err)
 	}
-	clientCfg.CurvePreferences = []zcryptotls.CurveID{zcryptotls.X25519}
-	clientCfg.ExplicitCurvePreferences = true
-
 	serverCfg := &zcryptotls.Config{
 		CurvePreferences:         []zcryptotls.CurveID{zcryptotls.X25519},
 		ExplicitCurvePreferences: true,
@@ -669,15 +754,13 @@ func TestNegotiated_Curve_TLS13_MismatchFails(t *testing.T) {
 	// This mirrors the cipher suite mismatch test and catches bugs where curve
 	// preferences on the client are silently ignored.
 	flags := &TLSFlags{
-		MinVersion: zcryptotls.VersionTLS13,
+		MinVersion:       zcryptotls.VersionTLS13,
+		CurvePreferences: "P256",
 	}
 	clientCfg, err := flags.GetTLSConfigForTarget(nil)
 	if err != nil {
 		t.Fatalf("GetTLSConfigForTarget: %v", err)
 	}
-	clientCfg.CurvePreferences = []zcryptotls.CurveID{zcryptotls.CurveP256}
-	clientCfg.ExplicitCurvePreferences = true
-
 	serverCfg := &zcryptotls.Config{
 		CurvePreferences:         []zcryptotls.CurveID{zcryptotls.CurveP384},
 		ExplicitCurvePreferences: true,
