@@ -393,7 +393,8 @@ func (scanner *Scanner) newHTTPScan(ctx context.Context, target *zgrab2.ScanTarg
 		// Perhaps there's a way to multiplex between two transports to handle this case, but it seems like an edge case that's unlikely to be widely used in practice.
 		// If users complain that on re-directs they're seeing HTTP/1.1 when they expect HTTP/2, we can revisit this.
 		transport := &http2.Transport{
-			AllowHTTP: true, // allow h2c (non-TLS)
+			AllowHTTP:       true, // allow h2c (non-TLS)
+			RawHeaderBuffer: scanner.config.RawHeaders,
 			DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
 				// Instead of TLS, just do raw TCP
 				return dialerGroup.L4Dialer(target)(ctx, network, addr)
