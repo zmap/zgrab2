@@ -1,5 +1,5 @@
 ## Build image ##
-ARG GO_VERSION=1.26.8
+ARG GO_VERSION=1.27.5
 FROM golang:${GO_VERSION}-alpine3.23 AS build
 
 # System dependencies
