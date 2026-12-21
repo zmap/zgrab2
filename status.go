@@ -45,6 +45,11 @@ func (err *ScanError) Error() string {
 	return err.Err.Error()
 }
 
+// Unwrap returns the wrapped error, so that errors.Is and errors.As can inspect it.
+func (err *ScanError) Unwrap() error {
+	return err.Err
+}
+
 func (err *ScanError) Unpack(results any) (ScanStatus, any, error) {
 	return err.Status, results, err.Err
 }
@@ -96,7 +101,14 @@ func TryGetScanStatus(err error) ScanStatus {
 		}
 	// TODO: More error types
 	default:
+		// Errors that report themselves as timeouts (e.g. context.DeadlineExceeded, or the
+		// http.Client timeout error returned when a body read exceeds Client.Timeout).
+		var timeoutErr interface{ Timeout() bool }
+		if errors.As(err, &timeoutErr) && timeoutErr.Timeout() {
+			return SCAN_IO_TIMEOUT
+		}
 		log.Debugf("Failed to detect error from %v at %s", err, string(debug.Stack()))
+
 		return SCAN_UNKNOWN_ERROR
 	}
 }
