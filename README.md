@@ -126,6 +126,14 @@ Results retain the server host key, signature, and hybrid server public value
 under `key_exchange`. With `--verbose`, the hybrid client public value is also
 included in `mlkem768x25519_sha256_params`.
 
+The module also supports `diffie-hellman-group16-sha512` (RFC 8268's
+4096-bit fixed group) and the `hmac-sha2-512` and
+`hmac-sha2-512-etm@openssh.com` MACs, ported from Go's SSH library. Existing
+relative preferences are preserved, with classical key exchanges ahead of
+the hybrid fallback. Group 16 uses the existing `dh_params` log format.
+Select these explicitly with `--kex-algorithms=diffie-hellman-group16-sha512`
+and `--macs=hmac-sha2-512`; no `--offer-unsupported` flag is needed.
+
 ## Input Format
 
 Targets are specified with input files or from `stdin`, in CSV format.  Each input line has up to four fields:

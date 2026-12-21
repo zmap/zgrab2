@@ -51,6 +51,7 @@ var supportedKexAlgos = []string{
 	// reuse ephemeral keys, using them for ECDH should be OK.
 	kexAlgoECDH256, kexAlgoECDH384, kexAlgoECDH521,
 	kexAlgoDH14SHA256, kexAlgoDH14SHA1, kexAlgoDH1SHA1,
+	kexAlgoDH16SHA512,
 	kexAlgoMLKEM768X25519SHA256,
 }
 
@@ -67,6 +68,7 @@ var preferredKexAlgos = []string{
 	kexAlgoCurve25519SHA256, kexAlgoCurve25519SHA256LibSSH,
 	kexAlgoECDH256, kexAlgoECDH384, kexAlgoECDH521,
 	kexAlgoDH14SHA256, kexAlgoDH14SHA1,
+	kexAlgoDH16SHA512,
 	// Retain the smaller classical exchanges first for scan efficiency.
 	kexAlgoMLKEM768X25519SHA256,
 }
@@ -90,6 +92,7 @@ var supportedHostKeyAlgos = []string{
 // because they have reached the end of their useful life.
 var supportedMACs = []string{
 	"hmac-sha2-256-etm@openssh.com", "hmac-sha2-256", "hmac-sha1", "hmac-sha1-96",
+	"hmac-sha2-512-etm@openssh.com", "hmac-sha2-512",
 }
 
 var supportedCompressions = []string{compressionNone}

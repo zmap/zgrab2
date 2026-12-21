@@ -42,6 +42,7 @@ var defaultKexAlgorithms = []string{
 	"diffie-hellman-group1-sha1",
 	"diffie-hellman-group14-sha256",
 	"diffie-hellman-group14-sha1",
+	"diffie-hellman-group16-sha512",
 	// Group exchange requires 2 RTT rather than 1 RTT, so prefer other classical exchanges.
 	"diffie-hellman-group-exchange-sha256",
 	"diffie-hellman-group-exchange-sha1",
@@ -120,12 +121,12 @@ var defaultMacs = []string{
 	"hmac-sha2-256",
 	"hmac-sha1",
 	"hmac-sha1-96",
+	"hmac-sha2-512-etm@openssh.com",
+	"hmac-sha2-512",
 }
 var defaultMacsWithUnsupported = append(defaultMacs,
 	// Unsupported ciphers
 	// We exclude AEAD_AES_128_GCM and AEAD_AES_256_GCM due to the flawed algorithm negotiation.
-	"hmac-sha2-512-etm@openssh.com",
-	"hmac-sha2-512",
 	"hmac-sha1-etm@openssh.com",
 	"hmac-sha1-96-etm@openssh.com",
 	"hmac-md5-etm@openssh.com",

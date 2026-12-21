@@ -9,6 +9,7 @@ import (
 	"crypto"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"io"
 	"testing"
 
@@ -73,6 +74,20 @@ func testPacketCipher(t *testing.T, cipher, mac string) {
 
 	if string(packet) != want {
 		t.Errorf("roundtrip(%q, %q): got %q, want %q", cipher, mac, packet, want)
+	}
+}
+
+func TestHMACSHA512(t *testing.T) {
+	const want = "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cde" +
+		"daa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"
+	for _, name := range []string{"hmac-sha2-512", "hmac-sha2-512-etm@openssh.com"} {
+		t.Run(name, func(t *testing.T) {
+			mac := macModes[name].new(bytes.Repeat([]byte{0x0b}, 20))
+			mac.Write([]byte("Hi There"))
+			if got := hex.EncodeToString(mac.Sum(nil)); got != want {
+				t.Fatalf("RFC 4231 test case 1: got %s, want %s", got, want)
+			}
+		})
 	}
 }
 

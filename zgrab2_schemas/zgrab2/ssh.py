@@ -19,6 +19,7 @@ KexAlgorithm = String.with_args(
     examples=[
         "diffie-hellman-group1-sha1",
         "diffie-hellman-group14-sha1",
+        "diffie-hellman-group16-sha512",
         "ecdh-sha2-nistp256",
         "ecdh-sha2-nistp384",
         "ecdh-sha2-nistp521",
@@ -74,7 +75,13 @@ CipherAlgorithms = ListOf.with_args(CipherAlgorithm())
 # From lib/ssh/common.go -- supportedMACs.
 MACAlgorithm = String.with_args(
     doc="An ssh MAC algorithm identifier, named according to section 6 of https://www.ietf.org/rfc/rfc4251.txt; see https://www.iana.org/assignments/ssh-parameters/ssh-parameters.xhtml#ssh-parameters-18 for standard values.",
-    examples=["hmac-sha2-256", "hmac-sha1", "hmac-sha1-96"],
+    examples=[
+        "hmac-sha2-256",
+        "hmac-sha1",
+        "hmac-sha1-96",
+        "hmac-sha2-512",
+        "hmac-sha2-512-etm@openssh.com",
+    ],
 )
 MACAlgorithms = ListOf.with_args(MACAlgorithm())
 
