@@ -214,6 +214,7 @@ func (d *DialerGroup) Dial(ctx context.Context, target *ScanTarget) (net.Conn, e
 
 // GetTLSDialer returns a function that can be used as a standalone TLS dialer. This is useful for modules like HTTP that
 // require this for handling redirects to https://
+// On TLS errors, the connection is closed but may be returned for its handshake log.
 func (d *DialerGroup) GetTLSDialer(ctx context.Context, t *ScanTarget) func(network, addr string) (*TLSConnection, error) {
 	return func(network, addr string) (*TLSConnection, error) {
 		if d.TLSWrapper == nil {
@@ -226,7 +227,15 @@ func (d *DialerGroup) GetTLSDialer(ctx context.Context, t *ScanTarget) func(netw
 		if err != nil {
 			return nil, fmt.Errorf("could not initiate a L4 connection with L4 dialer: %w", err)
 		}
-		return d.TLSWrapper(ctx, t, conn)
+		tlsConn, err := d.TLSWrapper(ctx, t, conn)
+		if err != nil {
+			if tlsConn != nil {
+				CloseConnAndHandleError(tlsConn)
+			} else {
+				CloseConnAndHandleError(conn)
+			}
+		}
+		return tlsConn, err
 	}
 }
 

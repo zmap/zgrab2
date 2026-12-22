@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -341,4 +342,112 @@ func TestTLSDialer_ServerReadsButNeverReplies_ReadTimesOutAfterTargetTimeout(t *
 
 	t.Logf("scenario 4: dial=%v write=%v read_blocked_for=%v err=%v",
 		dialElapsed, writeElapsed, readElapsed, readErr)
+}
+
+func TestTLSDialersCloseOnErrorAndPreserveLogs(t *testing.T) {
+	for _, dialerType := range []struct {
+		name     string
+		separate bool
+	}{
+		{name: "default"},
+		{name: "separate", separate: true},
+	} {
+		t.Run(dialerType.name, func(t *testing.T) {
+			for _, failure := range []string{"config", "handshake"} {
+				t.Run(failure, func(t *testing.T) {
+					listener, err := net.Listen("tcp", "127.0.0.1:0")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer listener.Close()
+					addr, ok := listener.Addr().(*net.TCPAddr)
+					if !ok {
+						t.Fatal("expected TCP listener address")
+					}
+					serverCfg, _ := selfSignedCert(t)
+					serverCfg.MaxVersion = tls.VersionTLS12
+					serverResult := make(chan error, 1)
+					go func() {
+						server, acceptErr := listener.Accept()
+						if acceptErr != nil {
+							serverResult <- acceptErr
+							return
+						}
+						defer server.Close()
+						if deadlineErr := server.SetDeadline(time.Now().Add(targetTimeout)); deadlineErr != nil {
+							serverResult <- deadlineErr
+							return
+						}
+						if failure == "handshake" {
+							_ = tls.Server(server, serverCfg).Handshake()
+						}
+						_, readErr := server.Read(make([]byte, 1))
+						serverResult <- readErr
+					}()
+
+					flags := &zgrab2.TLSFlags{
+						VerifyServerCertificate: true,
+						ServerName:              "localhost",
+						TLSHandshakeTimeout:     tlsHandshakeTimeout,
+					}
+					if failure == "config" {
+						flags.Time = "invalid"
+					}
+					config := &zgrab2.DialerGroupConfig{
+						TransportAgnosticDialerProtocol: zgrab2.TransportTCP,
+						NeedSeparateL4Dialer:            dialerType.separate,
+						BaseFlags:                       baseFlags(),
+						TLSEnabled:                      true,
+						TLSFlags:                        flags,
+					}
+					dialer, err := config.GetDefaultDialerGroupFromConfig()
+					if err != nil {
+						t.Fatal(err)
+					}
+					target := &zgrab2.ScanTarget{IP: addr.IP, Port: uint(addr.Port)}
+					ctx, cancel := context.WithTimeout(context.Background(), targetTimeout)
+					defer cancel()
+					var conn net.Conn
+					if dialerType.separate {
+						var tlsConn *zgrab2.TLSConnection
+						tlsConn, err = dialer.GetTLSDialer(ctx, target)("tcp", addr.String())
+						if tlsConn != nil {
+							conn = tlsConn
+						}
+					} else {
+						conn, err = dialer.Dial(ctx, target)
+					}
+					if err == nil {
+						t.Fatal("expected TLS config or handshake error")
+					}
+					var partial *zgrab2.TLSConnection
+					if failure == "config" {
+						if conn != nil {
+							t.Fatal("expected nil connection on TLS config error")
+						}
+					} else {
+						partial, ok = conn.(*zgrab2.TLSConnection)
+						if !ok || partial == nil {
+							t.Fatal("expected partial TLS connection on handshake error")
+						}
+						defer partial.Close()
+					}
+					select {
+					case readErr := <-serverResult:
+						if !errors.Is(readErr, io.EOF) {
+							t.Fatalf("server read = %v, want EOF from closed connection", readErr)
+						}
+					case <-ctx.Done():
+						t.Fatal("dialer did not close the failed connection")
+					}
+					if partial != nil {
+						log := partial.GetLog()
+						if log.HandshakeCompletedSuccessfully || log.HandshakeLog == nil || log.HandshakeLog.ServerHello == nil {
+							t.Fatal("partial handshake log was not preserved after connection close")
+						}
+					}
+				})
+			}
+		})
+	}
 }
