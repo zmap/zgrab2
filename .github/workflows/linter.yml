@@ -83,4 +83,4 @@ jobs:
                 echo "No issues found by gofmt."
             fi
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9.3.0
+        uses: golangci/golangci-lint-action@v10.0.0
