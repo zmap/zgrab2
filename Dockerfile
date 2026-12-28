@@ -1,6 +1,6 @@
 ## Build image ##
 ARG GO_VERSION=1.27.5
-FROM golang:${GO_VERSION}-alpine3.23 AS build
+FROM golang:${GO_VERSION}-alpine3.25 AS build
 
 # System dependencies
 RUN apk add --no-cache make
