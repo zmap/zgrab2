@@ -659,7 +659,10 @@ func (t *Transport) roundTrip(req *Request) (_ *Response, err error) {
 			case *tls.Conn:
 				// TODO/HACK: This is a local fork of the library, so it should always be a zgrab2.TLSConnection...
 				hl := conn.GetHandshakeLog()
-				tlsLog := &zgrab2.TLSLog{HandshakeLog: hl}
+				tlsLog := &zgrab2.TLSLog{
+					HandshakeLog:                   hl,
+					HandshakeCompletedSuccessfully: conn.ConnectionState().HandshakeComplete,
+				}
 				if hl != nil {
 					tlsLog.JA3S = fingerprint.JA3S(hl)
 					if t.EnableJA4SSignatures {

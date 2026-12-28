@@ -1416,7 +1416,10 @@ func (cc *ClientConn) roundTrip(req *http.Request, streamf func(*clientStream)) 
 				// *tls.Conn from the *TLSConnection, so this path is always taken
 				// for HTTP/2 over zgrab2 TLS connections.
 				hl := conn.GetHandshakeLog()
-				tlsLog := &zgrab2.TLSLog{HandshakeLog: hl}
+				tlsLog := &zgrab2.TLSLog{
+					HandshakeLog:                   hl,
+					HandshakeCompletedSuccessfully: conn.ConnectionState().HandshakeComplete,
+				}
 				if hl != nil {
 					tlsLog.JA3S = fingerprint.JA3S(hl)
 					if cs.cc.t.enableJA4SSignatures() {

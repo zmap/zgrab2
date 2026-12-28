@@ -33,6 +33,7 @@ import (
 
 	"github.com/zmap/zcrypto/tls"
 
+	"github.com/zmap/zgrab2"
 	"github.com/zmap/zgrab2/lib/http"
 	"github.com/zmap/zgrab2/lib/http/httptest"
 	"github.com/zmap/zgrab2/lib/http/httptrace"
@@ -46,6 +47,73 @@ var (
 )
 
 var tlsConfigInsecure = &tls.Config{InsecureSkipVerify: true}
+
+func TestTransportTLSLogHandshakeCompleted(t *testing.T) {
+	ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	for _, proto := range []string{"http/1.1", "h2"} {
+		for _, wrapped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/wrapped=%t", proto, wrapped), func(t *testing.T) {
+				tr := &http.Transport{
+					TLSClientConfig: &tls.Config{
+						InsecureSkipVerify:       true,
+						MinVersion:               tls.VersionTLS13,
+						MaxVersion:               tls.VersionTLS13,
+						CurvePreferences:         []tls.CurveID{tls.CurveP256},
+						ExplicitCurvePreferences: true,
+					},
+				}
+				if _, err := ConfigureTransports(tr); err != nil {
+					t.Fatal(err)
+				}
+				tr.TLSClientConfig.NextProtos = []string{proto}
+				if wrapped {
+					tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+						raw, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+						if err != nil {
+							return nil, err
+						}
+						conn := &zgrab2.TLSConnection{Conn: *tls.Client(raw, tr.TLSClientConfig)}
+						if err := conn.HandshakeContext(ctx); err != nil {
+							raw.Close()
+							return nil, err
+						}
+						return conn, nil
+					}
+				}
+				defer tr.CloseIdleConnections()
+				client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+				resp, err := client.Get(ts.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				wantMajor := 1
+				if proto == "h2" {
+					wantMajor = 2
+				}
+				if resp.ProtoMajor != wantMajor {
+					t.Fatalf("HTTP version = %s; want %s", resp.Proto, proto)
+				}
+				log := resp.Request.TLSLog
+				if log == nil {
+					t.Fatal("missing TLS log")
+				}
+				if !log.HandshakeCompletedSuccessfully {
+					t.Error("TLS handshake succeeded but log reports incomplete handshake")
+				}
+				if log.HandshakeLog == nil || log.HandshakeLog.ServerHello == nil {
+					t.Fatal("missing ServerHello")
+				}
+				share := log.HandshakeLog.ServerHello.KeyShare
+				if share == nil || share.KeyExchange == nil || *share.KeyExchange != tls.CurveP256 {
+					t.Fatalf("expected P-256 key share; got %+v", share)
+				}
+			})
+		}
+	}
+}
 
 var canceledCtx context.Context
 
