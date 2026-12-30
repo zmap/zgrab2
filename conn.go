@@ -153,7 +153,9 @@ func (c *TimeoutConnection) SetReadDeadline(deadline time.Time) error {
 	if err := c.checkContext(); err != nil {
 		return err
 	}
-	if !deadline.IsZero() {
+	if deadline.IsZero() {
+		c.ReadTimeout = 0
+	} else {
 		c.ReadTimeout = time.Until(deadline)
 	}
 	return nil
@@ -165,7 +167,9 @@ func (c *TimeoutConnection) SetWriteDeadline(deadline time.Time) error {
 	if err := c.checkContext(); err != nil {
 		return err
 	}
-	if !deadline.IsZero() {
+	if deadline.IsZero() {
+		c.WriteTimeout = 0
+	} else {
 		c.WriteTimeout = time.Until(deadline)
 	}
 	return nil
@@ -177,11 +181,16 @@ func (c *TimeoutConnection) SetDeadline(deadline time.Time) error {
 	if err := c.checkContext(); err != nil {
 		return err
 	}
-	if !deadline.IsZero() {
-		err := c.Conn.SetDeadline(deadline)
-		if err != nil {
-			return err
-		}
+	// Store it like SetReadDeadline and SetWriteDeadline do. Setting it only
+	// on the underlying connection does not work, because the next Read or
+	// Write replaces it in SaturateTimeoutsToReadAndWriteTimeouts.
+	if deadline.IsZero() {
+		c.ReadTimeout = 0
+		c.WriteTimeout = 0
+	} else {
+		timeout := time.Until(deadline)
+		c.ReadTimeout = timeout
+		c.WriteTimeout = timeout
 	}
 	return nil
 }
