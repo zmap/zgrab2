@@ -469,3 +469,27 @@ func TestTimeoutConnectionTimeouts(t *testing.T) {
 		cfg.run(t)
 	}
 }
+
+// SetDeadline must apply to the next read, like SetReadDeadline does. It used
+// to set the deadline only on the underlying connection, and the next Read
+// replaced it with the session timeout.
+func TestTimeoutConnectionSetDeadline(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	conn, err := NewTimeoutConnection(context.Background(), client, 10*time.Second, 10*time.Second, 10*time.Second, 1024)
+	if err != nil {
+		t.Fatalf("could not create connection: %v", err)
+	}
+	defer conn.Close()
+
+	if err := conn.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatalf("SetDeadline failed: %v", err)
+	}
+	start := time.Now()
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Fatal("read with no data should time out")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("SetDeadline was ignored, read took %v", elapsed)
+	}
+}
