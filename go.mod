@@ -1,8 +1,8 @@
 module github.com/zmap/zgrab2
 
-go 1.26.0
+go 1.27.0
 
-toolchain go1.26.8
+toolchain go1.27.5
 
 require (
 	github.com/censys/cidranger v1.1.3
