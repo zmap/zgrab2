@@ -127,13 +127,22 @@ func GetDefaultTCPDialer(flags *BaseFlags) func(ctx context.Context, t *ScanTarg
 }
 
 // GetDefaultTLSDialer returns a TLS-over-TCP dialer suitable for modules with default TLS behavior
+// On TLS errors, the connection is closed but may be returned for its handshake log.
 func GetDefaultTLSDialer(flags *BaseFlags, tlsFlags *TLSFlags) func(ctx context.Context, t *ScanTarget, addr string) (net.Conn, error) {
 	return func(ctx context.Context, t *ScanTarget, addr string) (net.Conn, error) {
 		l4Conn, err := GetDefaultTCPDialer(flags)(ctx, t, addr)
 		if err != nil {
 			return nil, fmt.Errorf("could not initiate a L4 connection with L4 dialer: %w", err)
 		}
-		return GetDefaultTLSWrapper(flags, tlsFlags)(ctx, t, l4Conn)
+		tlsConn, err := GetDefaultTLSWrapper(flags, tlsFlags)(ctx, t, l4Conn)
+		if err != nil {
+			if tlsConn == nil {
+				CloseConnAndHandleError(l4Conn)
+				return nil, err
+			}
+			CloseConnAndHandleError(tlsConn)
+		}
+		return tlsConn, err
 	}
 }
 
