@@ -9619,6 +9619,25 @@ func (rl *http2clientConnReadLoop) processHeaders(f *http2MetaHeadersFrame) erro
 //
 // As a special case, handleResponse may return (nil, nil) to skip the
 // frame (currently only used for 1xx responses).
+// http2rawHeaderBlock renders a decoded HTTP/2 header block for
+// Response.HeadersRaw. HPACK leaves no plain-text bytes on the wire, so each
+// field, pseudo-headers included, is written as "name: value\r\n" in the order
+// it was received, followed by an empty line, like an HTTP/1 header block.
+func http2rawHeaderBlock(fields []hpack.HeaderField) []byte {
+	n := 2
+	for _, hf := range fields {
+		n += len(hf.Name) + len(hf.Value) + 4
+	}
+	b := make([]byte, 0, n)
+	for _, hf := range fields {
+		b = append(b, hf.Name...)
+		b = append(b, ": "...)
+		b = append(b, hf.Value...)
+		b = append(b, "\r\n"...)
+	}
+	return append(b, "\r\n"...)
+}
+
 func (rl *http2clientConnReadLoop) handleResponse(cs *http2clientStream, f *http2MetaHeadersFrame) (*Response, error) {
 	if f.Truncated {
 		return nil, http2errResponseHeaderListSize
@@ -9668,6 +9687,9 @@ func (rl *http2clientConnReadLoop) handleResponse(cs *http2clientStream, f *http
 				header[key] = append(vv, hf.Value)
 			}
 		}
+	}
+	if t1 := cs.cc.t.t1; t1 != nil && t1.RawHeaderBuffer {
+		res.HeadersRaw = http2rawHeaderBlock(f.Fields)
 	}
 
 	if statusCode >= 100 && statusCode <= 199 {
