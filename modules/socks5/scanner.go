@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 
@@ -58,7 +59,7 @@ func (scanner *Scanner) Init(flags zgrab2.ScanFlags) error {
 // readResponse reads a response from the SOCKS5 server.
 func (conn *Connection) readResponse(expectedLength int) ([]byte, error) {
 	resp := make([]byte, expectedLength)
-	_, err := conn.conn.Read(resp)
+	_, err := io.ReadFull(conn.conn, resp)
 	if err != nil {
 		return nil, err
 	}
@@ -73,18 +74,48 @@ func (conn *Connection) sendCommand(cmd []byte) error {
 
 // explainResponse converts the raw response into a human-readable explanation.
 func explainResponse(resp []byte) map[string]string {
-	if len(resp) < 10 {
+	if len(resp) < 4 {
 		return map[string]string{"error": "response too short"}
 	}
 
-	return map[string]string{
-		"Version":       fmt.Sprintf("0x%02x (SOCKS Version 5)", resp[0]),
-		"Reply":         fmt.Sprintf("0x%02x (%s)", resp[1], getReplyDescription(resp[1])),
-		"Reserved":      fmt.Sprintf("0x%02x", resp[2]),
-		"Address Type":  fmt.Sprintf("0x%02x (%s)", resp[3], getAddressTypeDescription(resp[3])),
-		"Bound Address": fmt.Sprintf("%d.%d.%d.%d", resp[4], resp[5], resp[6], resp[7]),
-		"Bound Port":    strconv.Itoa(int(resp[8])<<8 | int(resp[9])),
+	version := fmt.Sprintf("0x%02x (unknown)", resp[0])
+	if resp[0] == 0x05 {
+		version = "0x05 (SOCKS Version 5)"
 	}
+
+	explanation := map[string]string{
+		"Version":      version,
+		"Reply":        fmt.Sprintf("0x%02x (%s)", resp[1], getReplyDescription(resp[1])),
+		"Reserved":     fmt.Sprintf("0x%02x", resp[2]),
+		"Address Type": fmt.Sprintf("0x%02x (%s)", resp[3], getAddressTypeDescription(resp[3])),
+	}
+
+	switch resp[3] {
+	case 0x01:
+		if len(resp) < 10 {
+			return map[string]string{"error": "response too short"}
+		}
+		explanation["Bound Address"] = net.IP(resp[4:8]).String()
+		explanation["Bound Port"] = strconv.Itoa(int(resp[8])<<8 | int(resp[9]))
+	case 0x03:
+		if len(resp) < 5 {
+			return map[string]string{"error": "response too short"}
+		}
+		domainLen := int(resp[4])
+		if len(resp) < 5+domainLen+2 {
+			return map[string]string{"error": "response too short"}
+		}
+		explanation["Bound Address"] = string(resp[5 : 5+domainLen])
+		explanation["Bound Port"] = strconv.Itoa(int(resp[5+domainLen])<<8 | int(resp[5+domainLen+1]))
+	case 0x04:
+		if len(resp) < 22 {
+			return map[string]string{"error": "response too short"}
+		}
+		explanation["Bound Address"] = net.IP(resp[4:20]).String()
+		explanation["Bound Port"] = strconv.Itoa(int(resp[20])<<8 | int(resp[21]))
+	}
+
+	return explanation
 }
 
 func getReplyDescription(code byte) string {
@@ -142,6 +173,10 @@ func (conn *Connection) PerformHandshake() (bool, error) {
 	}
 	conn.results.MethodSelection = hex.EncodeToString(methodSelResp)
 
+	if methodSelResp[0] != 0x05 {
+		return false, fmt.Errorf("invalid SOCKS5 version in method selection: 0x%02x", methodSelResp[0])
+	}
+
 	if methodSelResp[1] == 0xFF {
 		return true, errors.New("no acceptable authentication methods")
 	}
@@ -158,11 +193,47 @@ func (conn *Connection) PerformConnectionRequest() error {
 		return fmt.Errorf("error sending connection request: %w", err)
 	}
 
-	// Read connection response
-	resp, err := conn.readResponse(10)
+	// Read connection response header (VER, REP, RSV, ATYP)
+	header, err := conn.readResponse(4)
 	if err != nil {
 		return fmt.Errorf("error reading connection response: %w", err)
 	}
+	if header[0] != 0x05 {
+		conn.results.ConnectionResponse = hex.EncodeToString(header)
+		conn.results.ConnectionResponseExplanation = explainResponse(header)
+		return fmt.Errorf("invalid SOCKS5 version in connection response: 0x%02x", header[0])
+	}
+
+	var resp []byte
+	switch header[3] {
+	case 0x01:
+		tail, err := conn.readResponse(6)
+		if err != nil {
+			return fmt.Errorf("error reading connection response: %w", err)
+		}
+		resp = append(header, tail...)
+	case 0x03:
+		lenBuf, err := conn.readResponse(1)
+		if err != nil {
+			return fmt.Errorf("error reading connection response: %w", err)
+		}
+		tail, err := conn.readResponse(int(lenBuf[0]) + 2)
+		if err != nil {
+			return fmt.Errorf("error reading connection response: %w", err)
+		}
+		resp = append(append(header, lenBuf...), tail...)
+	case 0x04:
+		tail, err := conn.readResponse(18)
+		if err != nil {
+			return fmt.Errorf("error reading connection response: %w", err)
+		}
+		resp = append(header, tail...)
+	default:
+		conn.results.ConnectionResponse = hex.EncodeToString(header)
+		conn.results.ConnectionResponseExplanation = explainResponse(header)
+		return fmt.Errorf("unsupported SOCKS5 address type: 0x%02x", header[3])
+	}
+
 	conn.results.ConnectionResponse = hex.EncodeToString(resp)
 	conn.results.ConnectionResponseExplanation = explainResponse(resp)
 
