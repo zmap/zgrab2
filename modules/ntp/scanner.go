@@ -637,7 +637,7 @@ func (header *NTPHeader) Encode() ([]byte, error) {
 	if (header.LeapIndicator >> 2) != 0 {
 		return nil, ErrInvalidLeapIndicator
 	}
-	ret[0] = byte((uint8(header.LeapIndicator) << 6) | (uint8(header.Mode) << 3) | uint8(header.Version))
+	ret[0] = byte((uint8(header.LeapIndicator) << 6) | (header.Version << 3) | uint8(header.Mode))
 	ret[1] = byte(header.Stratum)
 	ret[2] = byte(header.Poll)
 	ret[3] = byte(header.Precision)
@@ -742,9 +742,9 @@ func decodePrivatePacketHeader(buf []byte) (*PrivatePacketHeader, error) {
 	ret.ImplementationNumber = ImplNumber(buf[2])
 	ret.RequestCode = RequestCode(buf[3])
 	ret.Error = InfoError(buf[4] >> 4)
-	ret.NumItems = uint16(buf[4]&0x0F)<<4 | uint16(buf[5])
+	ret.NumItems = uint16(buf[4]&0x0F)<<8 | uint16(buf[5])
 	ret.MBZ = buf[6] >> 4
-	ret.ItemSize = uint16(buf[6]&0x0f)<<4 | uint16(buf[7])
+	ret.ItemSize = uint16(buf[6]&0x0f)<<8 | uint16(buf[7])
 	return &ret, nil
 }
 
@@ -867,7 +867,7 @@ func (scanner *Scanner) SendAndReceive(impl ImplNumber, req RequestCode, body []
 		return inPacket, nil, inPacket.Error
 	}
 	ret := response[8:]
-	if len(ret) != int(inPacket.ItemSize*inPacket.NumItems) {
+	if len(ret) != int(inPacket.ItemSize)*int(inPacket.NumItems) {
 		log.Debugf("Body length (%d) does not match record size (%d) * num records (%d)", len(ret), inPacket.ItemSize, inPacket.NumItems)
 		return inPacket, ret, ErrInvalidResponse
 	}
