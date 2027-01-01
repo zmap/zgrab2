@@ -269,7 +269,7 @@ func (scanner *Scanner) Init(flags zgrab2.ScanFlags) error {
 func (scan *scan) Cleanup() {
 	if scan.connections != nil {
 		for _, conn := range scan.connections {
-			defer conn.Close()
+			conn.Close()
 		}
 		scan.connections = nil
 	}
