@@ -369,6 +369,12 @@ func (n *errorKeyingTransport) prepareKeyChange(*algorithms, *kexResult) error {
 	return nil
 }
 
+func (n *errorKeyingTransport) setStrictMode() error {
+	return nil
+}
+
+func (n *errorKeyingTransport) setInitialKEXDone() {}
+
 func (n *errorKeyingTransport) getSessionID() []byte {
 	return nil
 }
@@ -617,4 +623,367 @@ func TestNoSHA2Support(t *testing.T) {
 	if _, _, _, err := NewClientConn(c2, "", clientConf); err != nil {
 		t.Fatal(err)
 	}
+}
+
+type recordingKeyingTransport struct {
+	packets [][]byte
+}
+
+func (r *recordingKeyingTransport) writePacket(p []byte) error {
+	cp := append([]byte(nil), p...)
+	r.packets = append(r.packets, cp)
+	return nil
+}
+
+func (r *recordingKeyingTransport) readPacket() ([]byte, error) {
+	return nil, io.EOF
+}
+
+func (r *recordingKeyingTransport) Close() error {
+	return nil
+}
+
+func (r *recordingKeyingTransport) prepareKeyChange(*algorithms, *kexResult) error {
+	return nil
+}
+
+func (r *recordingKeyingTransport) setStrictMode() error {
+	return nil
+}
+
+func (r *recordingKeyingTransport) setInitialKEXDone() {}
+
+func (r *recordingKeyingTransport) lastKexInit(t *testing.T) *kexInitMsg {
+	t.Helper()
+	if len(r.packets) == 0 {
+		t.Fatal("no packets recorded")
+	}
+	msg := &kexInitMsg{}
+	if err := Unmarshal(r.packets[len(r.packets)-1], msg); err != nil {
+		t.Fatalf("Unmarshal kexInit: %v", err)
+	}
+	return msg
+}
+
+func TestStrictKEXAdvertisedOnFirstKEX(t *testing.T) {
+	v := []byte("version")
+
+	serverRec := &recordingKeyingTransport{}
+	serverConf := &ServerConfig{}
+	serverConf.AddHostKey(testSigners["ecdsa"])
+	serverConf.SetDefaults()
+	serverHT := newHandshakeTransport(serverRec, &serverConf.Config, v, v)
+	serverHT.hostKeys = serverConf.hostKeys
+
+	if err := serverHT.sendKexInit(); err != nil {
+		t.Fatalf("server sendKexInit: %v", err)
+	}
+	msg := serverRec.lastKexInit(t)
+	if !contains(msg.KexAlgos, kexStrictServer) {
+		t.Errorf("server first KEXINIT missing %s: %v", kexStrictServer, msg.KexAlgos)
+	}
+	if contains(msg.KexAlgos, kexStrictClient) {
+		t.Errorf("server first KEXINIT advertised client strict marker: %v", msg.KexAlgos)
+	}
+
+	// Only the first key exchange opts into strict mode.
+	serverHT.sessionID = []byte{1}
+	serverHT.sentInitMsg = nil
+	serverHT.sentInitPacket = nil
+	if err := serverHT.sendKexInit(); err != nil {
+		t.Fatalf("server rekey sendKexInit: %v", err)
+	}
+	msg = serverRec.lastKexInit(t)
+	if contains(msg.KexAlgos, kexStrictServer) {
+		t.Errorf("server rekey KEXINIT advertised %s: %v", kexStrictServer, msg.KexAlgos)
+	}
+
+	clientRec := &recordingKeyingTransport{}
+	clientKex := []string{"curve25519-sha256"}
+	clientConf := &ClientConfig{
+		Config: Config{
+			KeyExchanges:      clientKex,
+			CollectExtensions: true,
+		},
+		HostKeyCallback: InsecureIgnoreHostKey(),
+	}
+	clientConf.SetDefaults()
+	clientHT := newHandshakeTransport(clientRec, &clientConf.Config, v, v)
+
+	if err := clientHT.sendKexInit(); err != nil {
+		t.Fatalf("client sendKexInit: %v", err)
+	}
+	msg = clientRec.lastKexInit(t)
+	if !contains(msg.KexAlgos, kexStrictClient) {
+		t.Errorf("client first KEXINIT missing %s: %v", kexStrictClient, msg.KexAlgos)
+	}
+	if !contains(msg.KexAlgos, "ext-info-c") {
+		t.Errorf("client first KEXINIT missing ext-info-c: %v", msg.KexAlgos)
+	}
+	if contains(msg.KexAlgos, kexStrictServer) {
+		t.Errorf("client first KEXINIT advertised server strict marker: %v", msg.KexAlgos)
+	}
+	if len(clientConf.KeyExchanges) != 1 || clientConf.KeyExchanges[0] != "curve25519-sha256" {
+		t.Errorf("configured KeyExchanges was modified: %v", clientConf.KeyExchanges)
+	}
+
+	clientHT.sessionID = []byte{1}
+	clientHT.sentInitMsg = nil
+	clientHT.sentInitPacket = nil
+	if err := clientHT.sendKexInit(); err != nil {
+		t.Fatalf("client rekey sendKexInit: %v", err)
+	}
+	msg = clientRec.lastKexInit(t)
+	if contains(msg.KexAlgos, kexStrictClient) {
+		t.Errorf("client rekey KEXINIT advertised %s: %v", kexStrictClient, msg.KexAlgos)
+	}
+	if contains(msg.KexAlgos, "ext-info-c") {
+		t.Errorf("client rekey KEXINIT advertised ext-info-c: %v", msg.KexAlgos)
+	}
+}
+
+func TestStrictKEXResetSeqFirstKEX(t *testing.T) {
+	if runtime.GOOS == "plan9" {
+		t.Skip("see golang.org/issue/7237")
+	}
+
+	checker := &syncChecker{
+		waitCall: make(chan int, 10),
+		called:   make(chan int, 10),
+	}
+	checker.waitCall <- 1
+	trC, trS, err := handshakePair(&ClientConfig{HostKeyCallback: checker.Check}, "addr", false)
+	if err != nil {
+		t.Fatalf("handshakePair: %v", err)
+	}
+	<-checker.called
+
+	// Close the handshake transports before checking the sequence numbers to
+	// avoid races.
+	trC.Close()
+	trS.Close()
+
+	ct := trC.conn.(*transport)
+	st := trS.conn.(*transport)
+	if !trC.strictMode || !trS.strictMode || !ct.strictMode || !st.strictMode {
+		t.Errorf("strict mode not negotiated: client %v/%v server %v/%v", trC.strictMode, ct.strictMode, trS.strictMode, st.strictMode)
+	}
+	if !ct.initialKEXDone || !st.initialKEXDone {
+		t.Errorf("initial KEX not marked done: client %v server %v", ct.initialKEXDone, st.initialKEXDone)
+	}
+	// Both NEWKEYS packets reset the sequence numbers to zero. Closing the
+	// transports makes the blocked read loop fail once, which bumps the read
+	// counter to one, so expect read 1 and write 0 on both sides.
+	if ct.reader.seqNum != 1 || ct.writer.seqNum != 0 || st.reader.seqNum != 1 || st.writer.seqNum != 0 {
+		t.Errorf(
+			"unexpected sequence counters after strict first kex:\nclient: reader %d (expected 1), writer %d (expected 0)\nserver: reader %d (expected 1), writer %d (expected 0)",
+			ct.reader.seqNum, ct.writer.seqNum, st.reader.seqNum, st.writer.seqNum,
+		)
+	}
+}
+
+func TestStrictKEXResetSeqSuccessiveKEX(t *testing.T) {
+	if runtime.GOOS == "plan9" {
+		t.Skip("see golang.org/issue/7237")
+	}
+
+	checker := &syncChecker{
+		waitCall: make(chan int, 10),
+		called:   make(chan int, 10),
+	}
+	checker.waitCall <- 1
+	trC, trS, err := handshakePair(&ClientConfig{HostKeyCallback: checker.Check}, "addr", false)
+	if err != nil {
+		t.Fatalf("handshakePair: %v", err)
+	}
+	<-checker.called
+	t.Cleanup(func() {
+		trC.Close()
+		trS.Close()
+	})
+
+	// Write and read five packets on either side to bump the sequence numbers.
+	for i := 0; i < 5; i++ {
+		if err := trC.writePacket([]byte{msgRequestSuccess}); err != nil {
+			t.Fatalf("writePacket failed: %s", err)
+		}
+		if _, err := trS.readPacket(); err != nil {
+			t.Fatalf("readPacket failed: %s", err)
+		}
+		if err := trS.writePacket([]byte{msgRequestSuccess}); err != nil {
+			t.Fatalf("writePacket failed: %s", err)
+		}
+		if _, err := trC.readPacket(); err != nil {
+			t.Fatalf("readPacket failed: %s", err)
+		}
+	}
+
+	// Request a key exchange, which should cause the sequence numbers to reset.
+	checker.waitCall <- 1
+	trC.requestKeyExchange()
+	<-checker.called
+
+	// Write a packet on the server and read it on the client to verify the key
+	// change has actually happened and completed.
+	dummyPacket := []byte{99}
+	if err := trS.writePacket(dummyPacket); err != nil {
+		t.Fatalf("writePacket failed: %s", err)
+	}
+	if p, err := trC.readPacket(); err != nil {
+		t.Fatalf("readPacket failed: %s", err)
+	} else if !bytes.Equal(p, dummyPacket) {
+		t.Fatalf("unexpected packet: got %x, want %x", p, dummyPacket)
+	}
+
+	// Close the handshake transports before checking the sequence numbers to
+	// avoid races.
+	trC.Close()
+	trS.Close()
+
+	ct := trC.conn.(*transport)
+	st := trS.conn.(*transport)
+	if !trC.strictMode || !trS.strictMode {
+		t.Errorf("strict mode not kept across rekey: client %v server %v", trC.strictMode, trS.strictMode)
+	}
+	// The sequence numbers reset at the NEWKEYS packets. After that, the
+	// server writes the dummy packet and the client reads it. Closing the
+	// transports makes the blocked read loops fail once, which bumps each
+	// read counter by one, so the server reader ends at 1 and the client
+	// reader at 2.
+	if ct.writer.seqNum != 0 || st.reader.seqNum != 1 {
+		t.Errorf(
+			"sequence counters were not reset after successive kex:\nclient writer %d (expected 0), server reader %d (expected 1)",
+			ct.writer.seqNum, st.reader.seqNum,
+		)
+	}
+	if ct.reader.seqNum != 2 || st.writer.seqNum != 1 {
+		t.Errorf(
+			"unexpected sequence counters after dummy packet:\nclient reader %d (expected 2), server writer %d (expected 1)",
+			ct.reader.seqNum, st.writer.seqNum,
+		)
+	}
+}
+
+func TestStrictKEXUnexpectedMsg(t *testing.T) {
+	if runtime.GOOS == "plan9" {
+		t.Skip("see golang.org/issue/7237")
+	}
+
+	// Check that unexpected messages during the handshake cause failure once
+	// strict mode is negotiated by both sides.
+	_, _, err := handshakePair(&ClientConfig{HostKeyCallback: func(hostname string, remote net.Addr, key PublicKey) error { return nil }}, "addr", true)
+	if err == nil {
+		t.Fatal("handshake should fail when there are unexpected messages during the handshake")
+	}
+
+	trC, trS, err := handshakePair(&ClientConfig{HostKeyCallback: func(hostname string, remote net.Addr, key PublicKey) error { return nil }}, "addr", false)
+	if err != nil {
+		t.Fatalf("handshake failed: %s", err)
+	}
+	defer trC.Close()
+	defer trS.Close()
+
+	// Check that ignore/debug packets are still ignored outside of the handshake.
+	if err := trC.writePacket([]byte{msgIgnore}); err != nil {
+		t.Fatalf("writePacket failed: %s", err)
+	}
+	if err := trC.writePacket([]byte{msgDebug}); err != nil {
+		t.Fatalf("writePacket failed: %s", err)
+	}
+	dummyPacket := []byte{99}
+	if err := trC.writePacket(dummyPacket); err != nil {
+		t.Fatalf("writePacket failed: %s", err)
+	}
+
+	if p, err := trS.readPacket(); err != nil {
+		t.Fatalf("readPacket failed: %s", err)
+	} else if !bytes.Equal(p, dummyPacket) {
+		t.Fatalf("unexpected packet: got %x, want %x", p, dummyPacket)
+	}
+}
+
+func TestStrictKEXMixed(t *testing.T) {
+	// Test that we still support a mixed connection, where one side sends a
+	// kex-strict marker and the other side does not.
+	a, b, err := netPipe()
+	if err != nil {
+		t.Fatalf("netPipe failed: %s", err)
+	}
+
+	var trC, trS keyingTransport
+
+	trC = newTransport(a, rand.Reader, true)
+	trS = newTransport(b, rand.Reader, false)
+	trS = addNoiseTransport(trS)
+
+	clientConf := &ClientConfig{HostKeyCallback: func(hostname string, remote net.Addr, key PublicKey) error { return nil }}
+	clientConf.SetDefaults()
+
+	v := []byte("version")
+	client := newClientTransport(trC, v, v, clientConf, "addr", a.RemoteAddr())
+
+	serverConf := &ServerConfig{}
+	serverConf.AddHostKey(testSigners["ecdsa"])
+	serverConf.AddHostKey(testSigners["rsa"])
+	serverConf.SetDefaults()
+
+	transport := newHandshakeTransport(trS, &serverConf.Config, []byte("version"), []byte("version"))
+	transport.hostKeys = serverConf.hostKeys
+
+	readOneFailure := make(chan error, 1)
+	go func() {
+		if _, err := transport.readOnePacket(true); err != nil {
+			readOneFailure <- err
+		}
+	}()
+
+	// Basically sendKexInit, but without the kex-strict extension algorithm.
+	msg := &kexInitMsg{
+		KexAlgos:                transport.config.KeyExchanges,
+		CiphersClientServer:     transport.config.Ciphers,
+		CiphersServerClient:     transport.config.Ciphers,
+		MACsClientServer:        transport.config.MACs,
+		MACsServerClient:        transport.config.MACs,
+		CompressionClientServer: supportedCompressions,
+		CompressionServerClient: supportedCompressions,
+		ServerHostKeyAlgos:      []string{KeyAlgoRSASHA256, KeyAlgoRSASHA512, KeyAlgoRSA},
+	}
+	packet := Marshal(msg)
+	// writePacket destroys the contents, so save a copy.
+	packetCopy := make([]byte, len(packet))
+	copy(packetCopy, packet)
+	if err := transport.pushPacket(packetCopy); err != nil {
+		t.Fatalf("pushPacket: %s", err)
+	}
+	transport.sentInitMsg = msg
+	transport.sentInitPacket = packet
+
+	if err := transport.getWriteError(); err != nil {
+		t.Fatalf("getWriteError failed: %s", err)
+	}
+	var request *pendingKex
+	select {
+	case err = <-readOneFailure:
+		t.Fatalf("server readOnePacket failed: %s", err)
+	case request = <-transport.startKex:
+		break
+	}
+
+	if err := transport.enterKeyExchange(request.otherInit); err != nil {
+		t.Fatalf("enterKeyExchange failed: %s", err)
+	}
+	if err := client.waitSession(); err != nil {
+		t.Fatalf("client.waitSession: %v", err)
+	}
+
+	if client.strictMode {
+		t.Errorf("client strict mode set even though server did not advertise %s", kexStrictServer)
+	}
+	if !transport.strictMode {
+		t.Errorf("server strict mode not set even though client advertised %s", kexStrictClient)
+	}
+
+	a.Close()
+	b.Close()
+	client.Close()
 }
